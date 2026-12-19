@@ -305,9 +305,155 @@ def bounded_dp_csg_opt(n, v, l=1, u=None, NEG=float('-inf')):
 
     return best_full, structure
 
+
+def bounded_dp_csg_cofeas(n, v, l=1, u=None):
+    """
+    Bounded-size DP + co-feasibility pruning only.
+    Only layers s with s feasible AND n-s feasible (or 0) are computed: any set that
+    can occur as a remainder on the way to the grand coalition has this property.
+    """
+    u = n if u is None else u
+    if not 1 <= l <= u:
+        raise ValueError("need 1 <= l <= u")
+    if -(-n // u) > n // l:
+        return None, None
+
+    s_feas = {s for s in range(l, n + 1) if -(-s // u) <= s // l}
+    s_co = {s for s in s_feas if (n - s) == 0 or (n - s) in s_feas}
+
+    size = 1 << n
+    f2 = [NEG] * size
+    f1 = [0] * size
+    f2[0] = 0.0
+
+    for s in sorted(s_co):
+        c = (1 << s) - 1
+        while c < size:
+            a = c & -c
+            bits, x = [], c ^ a
+            while x:
+                b = x & -x
+                bits.append(b)
+                x ^= b
+            best, best_cp = NEG, 0
+            for k in range(l - 1, min(u - 1, s - 1) + 1):
+                r_size = s - (k + 1)
+                if r_size and r_size not in s_feas:
+                    continue
+                for combo in combinations(bits, k):
+                    cp = a + sum(combo)
+                    fr = f2[c ^ cp]
+                    if fr == NEG:
+                        continue
+                    q = v[cp] + fr
+                    if q > best:
+                        best, best_cp = q, cp
+            f2[c], f1[c] = best, best_cp
+            c = _next_combination(c)
+
+    full = size - 1
+    if f2[full] == NEG:
+        return None, None
+    structure, mask = [], full
+    while mask:
+        cp = f1[mask]
+        structure.append([i for i in range(n) if cp >> i & 1])
+        mask ^= cp
+    return f2[full], structure
+
+
+def bounded_dp_csg_mitm(n, v, l=1, u=None):
+    """
+    Bounded-size DP + meet-in-the-middle only.
+    The DP runs only up to s_limit = min(n-l, (n+u)//2); the grand coalition is then
+    obtained by combining C (containing agent 0) with A\\C, both of size <= s_mid.
+    Any optimal structure with >= 2 coalitions has such a split (adding coalitions one
+    at a time crosses n-s_mid with a total <= s_mid), so this is exact.
+    """
+    u = n if u is None else u
+    if not 1 <= l <= u:
+        raise ValueError("need 1 <= l <= u")
+    if -(-n // u) > n // l:
+        return None, None
+
+    s_feas = {s for s in range(l, n + 1) if -(-s // u) <= s // l}
+    size = 1 << n
+    full = size - 1
+    f2 = [NEG] * size
+    f1 = [0] * size
+    f2[0] = 0.0
+
+    s_mid = (n + u) // 2
+    s_limit = min(n - l, s_mid)
+
+    for s in sorted(x for x in s_feas if x <= s_limit):
+        c = (1 << s) - 1
+        while c < size:
+            a = c & -c
+            bits, x = [], c ^ a
+            while x:
+                b = x & -x
+                bits.append(b)
+                x ^= b
+            best, best_cp = NEG, 0
+            for k in range(l - 1, min(u - 1, s - 1) + 1):
+                r_size = s - (k + 1)
+                if r_size and r_size not in s_feas:
+                    continue
+                for combo in combinations(bits, k):
+                    cp = a + sum(combo)
+                    fr = f2[c ^ cp]
+                    if fr == NEG:
+                        continue
+                    q = v[cp] + fr
+                    if q > best:
+                        best, best_cp = q, cp
+            f2[c], f1[c] = best, best_cp
+            c = _next_combination(c)
+
+    # Combine: grand coalition as one block, or a split C | A\C with 0 in C
+    best_full = v[full] if l <= n <= u else NEG
+    best_split = full if l <= n <= u else 0
+    half_size = 1 << (n - 1)
+
+    for s in range(max(1, n - s_limit), s_limit + 1):
+        if s not in s_feas or (n - s) not in s_feas:
+            continue
+        if s == 1:
+            c = 1
+            q = f2[c] + f2[full ^ c]
+            if q > best_full:
+                best_full, best_split = q, c
+            continue
+        sub = (1 << (s - 1)) - 1
+        while sub < half_size:
+            c = (sub << 1) | 1
+            q = f2[c] + f2[full ^ c]
+            if q > best_full:
+                best_full, best_split = q, c
+            sub = _next_combination(sub)
+
+    if best_full == NEG:
+        return None, None
+
+    def unpack(mask):
+        res = []
+        while mask:
+            cp = f1[mask]
+            res.append([i for i in range(n) if cp >> i & 1])
+            mask ^= cp
+        return res
+
+    if best_split == full:
+        return best_full, [list(range(n))]
+    return best_full, unpack(best_split) + unpack(full ^ best_split)
+
+
 ALGORITHMS = {
     "dp": dp_csg,
     "brute_force": brute_force_csg,
     "bounded_dp": bounded_dp_csg,
-    "bounded_dp_opt":bounded_dp_csg_opt,
+    "bounded_dp_opt": bounded_dp_csg_opt,
+    "bounded_dp_cofeas": bounded_dp_csg_cofeas,
+    "bounded_dp_mitm": bounded_dp_csg_mitm,
 }
